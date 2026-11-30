@@ -229,6 +229,42 @@ export async function buscarIscaPendente(companyId: string, numero: string, text
 }
 
 export const MARCADOR_ATENDE = "[ATENDE+]";
+
+// ---- Trilha de VENDA do Atende+ (usuário, 2026-11-30) ----
+// A prospecção passou a vender só o Atende+: sem isca de site e sem prints. O site completo é feito para a reunião
+// (venda casada site + Atende+). Material vindo da máquina: [MARCADOR_VENDA, "EMPRESA: X", "NICHO: Y", "[ÂNGULO] ..."].
+// Estado em prospeccao_pendente.erro: null (só abertura) → "ponte" (agenda lotada) / "pediu_pessoa" (robô) →
+// "convidou" (convite para o vídeo feito) → "video" (vídeo enviado) → status "entregue" (link da Sofia + agradecimento).
+// Depois de "entregue" a Katia NUNCA repete o script: responde ao que o contato trouxer.
+export const MARCADOR_VENDA = "[VENDA ATENDE+]";
+export const MARCADOR_VIDEO = /\[\s*MOSTRAR[_ ]V[IÍ]DEO\s*\]/gi;
+export const MARCADOR_LINK_SOFIA = /\[\s*LINK[_ ]SOFIA\s*\]/gi;
+const SOFIA_NUMERO = "5511978370758";
+const VIDEO_APRESENTACAO_URL = process.env.VIDEO_APRESENTACAO_URL || "https://atendemaisempresas.com.br/midia/atende-apresentacao.mp4";
+export const empresaDoMaterial = (textos?: string[]) => ((textos || []).find((t) => /^EMPRESA:/i.test(t || "")) || "").replace(/^EMPRESA:\s*/i, "").trim();
+export const linkSofia = (empresa: string) => `https://wa.me/${SOFIA_NUMERO}?text=${encodeURIComponent(`Oi Sofia! Sou da ${empresa || "minha empresa"} e a Katia me indicou para ver como você atende 😊`)}`;
+export const MENSAGEM_PEDIR_HUMANO = "Prefiro falar com um humano, assim que possível me retorne.";
+const ATRASO_PEDIR_HUMANO_MS = 20_000;
+export const TEXTO_AGRADECER = "Obrigada pelo seu tempo e pela disponibilidade 😊 Qualquer dúvida, é só me chamar aqui, tá?";
+const LOTADA = /lotad|cheia|cheio|n[aã]o (tem|temos|tenho|h[aá])\b|sem (hor[aá]rio|vaga)|tudo (ocupado|tomado)|^\s*n[aã]o\b/i;
+// Abertura respondida por uma pessoa (texto do Sérgio, 2026-11-30), em 3 balões curtos
+export const textoAberturaVenda = (ponte = false) => [
+  `${ponte ? "Entendi!" : "Show!"} Meu nome é Katia 😊 Muita correria, né? Atendimento no WhatsApp vira uma loucura quando o dia aperta — e é fácil perder cliente por questão de minutos.`,
+  "Imagina poder descansar ou focar no atendimento presencial sabendo que quem chama no seu WhatsApp já é respondido na hora, tira dúvida e deixa o horário encaminhado?",
+  "Quer que eu te mostre rapidinho como isso funciona na prática?",
+];
+export const TEXTO_PONTE_LOTADA = "Que ótimo sinal! E com a agenda cheia, quem responde o WhatsApp enquanto vocês atendem?";
+// Robô respondeu e depois uma pessoa (texto do Sérgio, 2026-11-30), em 4 balões
+export function textoRoboVenda(minutosAteResposta: number, roboTemMenu: boolean) {
+  return [
+    `Oi! Obrigada pelo retorno${minutosAteResposta <= 60 ? " rápido" : ""} 😊 Meu nome é Katia. Olha, eu vi na prática o quanto vocês correm aí — tanto que precisei pedir pra falar com você porque a mensagem automática travou o atendimento.`,
+    `Imagina quantos clientes chegam no seu WhatsApp na correria do dia ou à noite, esbarram ${roboTemMenu ? "nesse menu" : "nessa mensagem automática"} e acabam indo pro concorrente sem vocês nem ficarem sabendo.`,
+    "A gente substitui esse robô travado por um atendimento que conversa de verdade, tira dúvidas e já deixa o horário encaminhado na agenda.",
+    "Quer que eu te mostre rapidinho em um vídeo de 40s como fica essa diferença na prática?",
+  ];
+}
+const MENU_ROBO = /digite|op[cç][aã]o|\b[1-9]\s*[-–.)]|menu/i;
+
 // Seguimento logo depois dos prints do site (texto do Sérgio, 2026-11-20)
 export const TEXTO_DEPOIS_DOS_PRINTS = [
   "Tomei a liberdade de pedir para o time de designers construir esse modelo inicial de site para vocês.",
@@ -304,6 +340,20 @@ export async function pedirPessoa(companyId: string, userId: string, instanceNam
     .eq("company_id", companyId).eq("numero", numero).eq("status", "pendente").maybeSingle();
   const angulo = (pend?.textos || []).find((t: string) => ANGULO.test(t || "")) || "";
   if (!pend || pend.erro) return false; // sem prospecção pendente, ou já pediu / já está na trilha Atende+
+  // Trilha de venda (2026-11-30): responde ao robô uma vez, ~20 s depois, sem trocar o material
+  if ((pend.textos || [])[0] === MARCADOR_VENDA) {
+    const { data: travouV } = await admin.from("prospeccao_pendente").update({ erro: "pediu_pessoa" }).eq("id", pend.id).is("erro", null).select("id");
+    if (!travouV?.length) return false;
+    setTimeout(async () => {
+      try {
+        const { data: atual } = await admin.from("prospeccao_pendente").select("erro, status").eq("id", pend.id).maybeSingle();
+        if (!atual || atual.status !== "pendente" || atual.erro !== "pediu_pessoa") return;
+        await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, [MENSAGEM_PEDIR_HUMANO], "prospeccao");
+        console.log(`[venda atende+] pediu humano → ${numero.slice(0, 4)}…${numero.slice(-4)}`);
+      } catch (e: any) { console.error("[venda atende+ pedir humano]", e?.message); }
+    }, ATRASO_PEDIR_HUMANO_MS);
+    return true;
+  }
   const { data: travou } = await admin.from("prospeccao_pendente")
     .update({ erro: "pediu_pessoa", textos: [MARCADOR_ATENDE, angulo, MENSAGEM_PEDIR_PESSOA], imagens: [] })
     .eq("id", pend.id).is("erro", null).select("id");
@@ -323,7 +373,8 @@ export async function pedirPessoa(companyId: string, userId: string, instanceNam
 
 // Chamado pelo webhook quando uma PESSOA responde numa conversa da trilha Atende+ que ainda não recebeu o dado.
 // Envia o texto fixo do Sérgio e devolve true (o webhook não chama a IA nesta mensagem).
-export async function apresentarDado(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null, pend: { id: string; textos: string[]; erro?: string | null }, recebido = "") {
+export async function apresentarDado(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null, pend: { id: string; textos: string[]; erro?: string | null; status?: string }, recebido = "") {
+  if ((pend.textos || [])[0] === MARCADOR_VENDA) return abrirVenda(companyId, userId, instanceName, numero, contatoNome, pend, recebido);
   if ((pend.textos || [])[0] !== MARCADOR_ATENDE || pend.erro !== "pediu_pessoa") return false;
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const admin = supabaseAdmin as any;
@@ -334,6 +385,109 @@ export async function apresentarDado(companyId: string, userId: string, instance
   const textos = textoApresentarDado(primeiroNome(contatoNome), tempoDesde(primeira?.created_at || new Date().toISOString()), recebido);
   await admin.from("prospeccao_pendente").update({ textos: [MARCADOR_ATENDE, pend.textos?.[1] || "", textos.join("\n\n")] }).eq("id", pend.id);
   await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, textos, "ia");
+  return true;
+}
+
+// Trilha de venda: os textos do Sérgio saem fixos (sem IA) nas primeiras respostas de uma pessoa. true = respondeu.
+async function abrirVenda(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null, pend: { id: string; textos: string[]; erro?: string | null; status?: string }, recebido = "") {
+  if (pend.status && pend.status !== "pendente") return false;
+  const etapa = pend.erro ?? null;
+  if (etapa !== null && etapa !== "ponte" && etapa !== "pediu_pessoa") return false; // daqui em diante quem conduz é a IA
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const admin = supabaseAdmin as any;
+  let textos: string[], proxima = "convidou";
+  if (etapa === "pediu_pessoa") {
+    const [{ data: pedido }, { data: robo }] = await Promise.all([
+      admin.from("mensagens").select("created_at").eq("company_id", companyId).eq("numero", numero).eq("direcao", "saida")
+        .eq("texto", MENSAGEM_PEDIR_HUMANO).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+      admin.from("mensagens").select("texto").eq("company_id", companyId).eq("numero", numero).eq("direcao", "entrada")
+        .order("created_at", { ascending: true }).limit(3),
+    ]);
+    const min = pedido?.created_at ? (Date.now() - new Date(pedido.created_at).getTime()) / 60_000 : 999;
+    textos = textoRoboVenda(min, (robo || []).some((m: any) => MENU_ROBO.test(m.texto || "")));
+  } else if (etapa === null && LOTADA.test(recebido || "")) {
+    textos = [TEXTO_PONTE_LOTADA]; proxima = "ponte";
+  } else {
+    textos = textoAberturaVenda(etapa === "ponte");
+  }
+  let q = admin.from("prospeccao_pendente").update({ erro: proxima }).eq("id", pend.id);
+  q = etapa === null ? q.is("erro", null) : q.eq("erro", etapa);
+  const { data: travou } = await q.select("id");
+  if (!travou?.length) return false;
+  await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, textos, "ia");
+  console.log(`[venda atende+] ${etapa ?? "abertura"} → ${proxima} ${numero.slice(0, 4)}…${numero.slice(-4)}`);
+  return true;
+}
+
+function instrucaoVenda(p: { textos: string[]; erro?: string | null; status?: string }) {
+  const empresa = empresaDoMaterial(p.textos);
+  const base = `
+
+## Prospecção: venda do Atende+ (NÃO é sobre site)
+Você (Katia, consultora de novos negócios da AW3S) abriu esta conversa${empresa ? ` com a ${empresa}` : ""} perguntando como estava a agenda da semana. As suas mensagens anteriores estão no histórico: não repita nenhuma delas.
+O produto é o Atende+: a Sofia, uma IA que atende o WhatsApp da empresa na hora, 24 horas, conversa de verdade, tira dúvidas e já deixa o horário encaminhado na agenda. A equipe da AW3S configura tudo para o cliente.
+Regras desta conversa:
+- A iniciativa é sempre sua: toda resposta termina com um próximo passo claro. Mensagens curtas, uma ideia por mensagem, como uma pessoa.
+- Não fale de site, de prévia nem de prints. NUNCA use [MOSTRAR_PREVIA].
+- NUNCA informe preço, valor ou forma de pagamento: diga com leveza que depende do volume de atendimentos e que isso é mostrado na conversa com o Sérgio, nosso gerente de projetos.
+- Se perguntarem se você é robô, não negue: você é a assistente de novos negócios da AW3S.
+- Se a pessoa não tiver interesse, agradeça com educação, deixe o site https://aw3s.com.br e encerre sem insistir.
+- Se a pessoa pedir para falar com alguém ou quiser marcar uma reunião, siga "COMO MARCAR A REUNIÃO" abaixo (com o Sérgio).${blocoAngulo(p.textos)}`;
+  if (p.status === "entregue") return base + `
+
+## ESTE CONTATO JÁ PASSOU PELO ROTEIRO (o vídeo e o link da Sofia já foram enviados)
+NUNCA repita o roteiro de vendas: não pergunte da agenda, não reenvie o vídeo, não refaça a apresentação nem a oferta. Responda ao que a pessoa trouxer agora, como uma pessoa prestativa da AW3S. Se ela quiser testar de novo ou perdeu o link, escreva [LINK_SOFIA] na resposta (o sistema troca pelo link). Se for uma dúvida que você não sabe, diga que o Sérgio responde e ofereça marcar a conversa com ele.
+
+${comoMarcar("Reunião AW3S: Atende+")}`;
+  if (p.erro === "video") return base + `
+
+## ONDE VOCÊ ESTÁ: o vídeo de apresentação (40 s) JÁ foi enviado
+- Se a pessoa mostrou interesse ou reagiu bem ("gostei", "interessante", "legal", "como funciona?", "quanto custa?"…), convide para o teste com a Sofia com esta mensagem (pode ajustar o começo ao que ela disse):
+  "Melhor que vídeo é sentir na pele: fala com a Sofia agora e vê ela te responder na hora, tirar dúvida e deixar o horário encaminhado 👉 [LINK_SOFIA]"
+  O sistema troca [LINK_SOFIA] pelo link e manda o agradecimento sozinho: NÃO escreva agradecimento nem despedida nesta mensagem.
+- Se ela não comentou o vídeo ou respondeu algo neutro, pergunte o que achou em uma frase e já ofereça o teste com a Sofia ([LINK_SOFIA]).
+- Não reenvie o vídeo e não use [MOSTRAR_VIDEO] de novo.
+
+${comoMarcar("Reunião AW3S: Atende+")}`;
+  return base + `
+
+## ONDE VOCÊ ESTÁ: você convidou para ver como funciona ("Quer que eu te mostre rapidinho…?")
+- Se a pessoa topar (sim, pode, mostra, quero ver, ok, manda…): responda só "Olha só, é rapidinho 👇" e escreva no FINAL da resposta o marcador [MOSTRAR_VIDEO]. O sistema envia o vídeo de 40 segundos logo depois. Use o marcador uma única vez e não diga que "vai mandar um vídeo" sem usá-lo.
+- Se ela perguntar algo antes (quem é você, como funciona, quanto custa, é robô?), responda em 1 ou 2 frases curtas e volte ao convite: "Te mostro num vídeo de 40 segundos, pode ser?".
+- Se ela disser que já tem atendimento ou robô, acolha em uma frase e ofereça mostrar a diferença no vídeo.
+
+${comoMarcar("Reunião AW3S: Atende+")}`;
+}
+
+// [MOSTRAR_VIDEO]: envia o vídeo de apresentação uma única vez. true = enviou.
+export async function enviarVideoApresentacao(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const admin = supabaseAdmin as any;
+  const { data: p } = await admin.from("prospeccao_pendente").update({ erro: "video" })
+    .eq("company_id", companyId).eq("numero", numero).eq("status", "pendente").or("erro.is.null,erro.neq.video").select("id").maybeSingle();
+  if (!p) return false;
+  const { evoSendVideo } = await import("@/lib/evolution.server");
+  await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 1200)));
+  await evoSendVideo(instanceName, numero, VIDEO_APRESENTACAO_URL, "atende-apresentacao.mp4");
+  await admin.from("mensagens").insert({ company_id: companyId, user_id: userId, numero, contato_nome: contatoNome, direcao: "saida", autor: "ia", texto: "[vídeo] apresentação do Atende+ (42 s)" });
+  console.log(`[venda atende+] vídeo enviado → ${numero.slice(0, 4)}…${numero.slice(-4)}`);
+  return true;
+}
+
+// Depois do link da Sofia: agradecimento fixo e a conversa vira "entregue" (pós-roteiro). Só na primeira vez.
+export async function concluirLinkSofia(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const admin = supabaseAdmin as any;
+  const { data: p } = await admin.from("prospeccao_pendente").update({ status: "entregue", entregue_em: new Date().toISOString() })
+    .eq("company_id", companyId).eq("numero", numero).eq("status", "pendente").select("id, ref_externa").maybeSingle();
+  if (!p) return false;
+  await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
+  await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, [TEXTO_AGRADECER], "ia");
+  try {
+    const { emitWebhook } = await import("@/lib/webhooks.server");
+    void emitWebhook(companyId, "message.sent", { numero, origem: "link_sofia", ref_externa: p.ref_externa ?? null });
+  } catch {}
+  console.log(`[venda atende+] link da Sofia + agradecimento → ${numero.slice(0, 4)}…${numero.slice(-4)}`);
   return true;
 }
 
@@ -496,6 +650,7 @@ Nesta conversa, o "MÉTODO DE ATENDIMENTO" genérico (esperar o cliente, entende
 - Ativa não é insistente: simpática, confiante, leve e curta, uma ideia por mensagem, sem pressão. Se a pessoa disser claramente que não tem interesse, agradeça, deixe o site https://aw3s.com.br e encerre.`;
 
 export function instrucaoIsca(p: { textos: string[]; erro?: string | null; status?: string }) {
+  if ((p.textos || [])[0] === MARCADOR_VENDA) return instrucaoVenda(p);
   return POSTURA_VENDEDORA + instrucaoIscaBase(p);
 }
 

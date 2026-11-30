@@ -595,6 +595,14 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
               confirmacoesChamado = r.confirmacoes;
             } catch (e: any) { console.error("[gestao chamado]", e?.message); }
           }
+          // Trilha de venda do Atende+ (2026-11-30): [MOSTRAR_VIDEO] manda o vídeo de apresentação depois do texto;
+          // [LINK_SOFIA] vira o link wa.me da Sofia com o nome da empresa, e o sistema agradece logo depois.
+          const { MARCADOR_VIDEO, MARCADOR_LINK_SOFIA, MARCADOR_VENDA, linkSofia, empresaDoMaterial } = await import("@/lib/prospect.server");
+          const naVenda = !!iscaPendente && (iscaPendente.textos || [])[0] === MARCADOR_VENDA;
+          const mostrarVideo = naVenda && new RegExp(MARCADOR_VIDEO.source, "i").test(rawReply);
+          rawReply = rawReply.replace(MARCADOR_VIDEO, "").trim();
+          const mandouLinkSofia = new RegExp(MARCADOR_LINK_SOFIA.source, "i").test(rawReply);
+          rawReply = rawReply.replace(MARCADOR_LINK_SOFIA, linkSofia(naVenda ? empresaDoMaterial(iscaPendente!.textos) : "")).trim();
           const { parts, stage, agendar, valor: valorGanho, handoff } = parseAiOutput(rawReply, stages.map((s) => ({ nome: s.nome, tipo: s.tipo })));
           let finalParts = sanitizeAiParts(responderEmPartes ? parts : [parts.join(" ")]);
           // Trilha de parceiro: nunca chamar pelo nome do cadastro/WhatsApp (o número pode estar salvo com outro nome),
@@ -743,6 +751,18 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
             } catch (e: any) {
               console.error("[isca prints]", e?.message);
             }
+          }
+          if (mostrarVideo) {
+            try {
+              const { enviarVideoApresentacao } = await import("@/lib/prospect.server");
+              await enviarVideoApresentacao(companyId, userId, instanceName, number, pushName ?? null);
+            } catch (e: any) { console.error("[venda vídeo]", e?.message); }
+          }
+          if (naVenda && mandouLinkSofia) {
+            try {
+              const { concluirLinkSofia } = await import("@/lib/prospect.server");
+              await concluirLinkSofia(companyId, userId, instanceName, number, pushName ?? null);
+            } catch (e: any) { console.error("[venda link sofia]", e?.message); }
           }
 
           console.log(`[whatsapp.timing] ${instanceName} total=${Date.now() - t0}ms buffer=${bufferSec}s ia=${aiMs}ms envio=${Date.now() - tBeforeSend}ms partes=${finalParts.length}`);

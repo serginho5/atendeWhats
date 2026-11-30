@@ -179,6 +179,14 @@ export async function evoSendImage(instanceName: string, number: string, base64:
   });
 }
 
+// Envia um vídeo por URL pública (trilha de venda do Atende+, 2026-11-30: vídeo de apresentação da Sofia).
+export async function evoSendVideo(instanceName: string, number: string, url: string, fileName = "video.mp4", caption = "") {
+  return evo(`/message/sendMedia/${encodeURIComponent(instanceName)}`, {
+    method: "POST",
+    json: { number, mediatype: "video", mimetype: "video/mp4", media: url, fileName, caption },
+  });
+}
+
 export async function evoSendText(instanceName: string, number: string, text: string) {
   return evo(`/message/sendText/${encodeURIComponent(instanceName)}`, {
     method: "POST",
