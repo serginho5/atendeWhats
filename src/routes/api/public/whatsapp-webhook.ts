@@ -86,6 +86,20 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
             }
           }
 
+          // Figurinha, reação com emoji, foto/vídeo sem legenda etc. (02/12/2026): antes eram descartados e a IA
+          // achava que a pessoa não tinha respondido. Agora viram um texto entre colchetes que a IA entende.
+          if (!text || !text.trim()) {
+            const reacao = String(msg.reactionMessage?.text || "").trim();
+            text = msg.stickerMessage ? "[figurinha]"
+              : reacao ? `[reagiu com ${reacao}]`
+              : msg.imageMessage ? "[imagem sem texto]"
+              : msg.videoMessage ? "[vídeo sem texto]"
+              : msg.documentMessage || msg.documentWithCaptionMessage ? "[documento]"
+              : msg.contactMessage || msg.contactsArrayMessage ? "[contato]"
+              : msg.locationMessage ? "[localização]"
+              : "";
+          }
+
           if (!text || !text.trim()) return new Response("no text", { status: 200 });
 
           const suppliedToken = new URL(request.url).searchParams.get("t") || request.headers.get("x-webhook-token") || "";
@@ -624,7 +638,19 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
           const naVenda = !!iscaPendente && (iscaPendente.textos || [])[0] === MARCADOR_VENDA;
           const mostrarVideo = naVenda && new RegExp(MARCADOR_VIDEO.source, "i").test(rawReply);
           rawReply = rawReply.replace(MARCADOR_VIDEO, "").trim();
-          const mandouLinkSofia = new RegExp(MARCADOR_LINK_SOFIA.source, "i").test(rawReply);
+          // Link da Sofia (02/12/2026, teste do fluxo): na venda, só depois que o vídeo JÁ foi enviado numa resposta anterior
+          // (nunca junto com o vídeo) e nunca sozinho numa bolha: com pouco texto, vira a mensagem padrão do convite.
+          const etapaVenda = naVenda ? ((iscaPendente as any)?.erro ?? null) : null;
+          const linkLiberado = !naVenda || ((etapaVenda === "video" || (iscaPendente as any)?.status === "entregue") && !mostrarVideo);
+          let mandouLinkSofia = new RegExp(MARCADOR_LINK_SOFIA.source, "i").test(rawReply);
+          if (mandouLinkSofia && !linkLiberado) {
+            console.log(`[venda] link da Sofia segurado (etapa ${etapaVenda}, vídeo nesta resposta: ${mostrarVideo})`);
+            rawReply = rawReply.replace(MARCADOR_LINK_SOFIA, "").replace(/👉\s*$/u, "").trim();
+            mandouLinkSofia = false;
+          } else if (mandouLinkSofia && naVenda) {
+            const semLink = rawReply.replace(MARCADOR_LINK_SOFIA, "").replace(/\s+/g, " ").trim();
+            if (semLink.length < 40) rawReply = "Melhor que vídeo é sentir na pele: fala com a Sofia agora e vê ela te responder na hora, tirar dúvida e deixar o horário encaminhado 👉 [LINK_SOFIA]";
+          }
           rawReply = rawReply.replace(MARCADOR_LINK_SOFIA, linkSofia(naVenda ? empresaDoMaterial(iscaPendente!.textos) : "")).trim();
           const { parts, stage, agendar, valor: valorGanho, handoff } = parseAiOutput(rawReply, stages.map((s) => ({ nome: s.nome, tipo: s.tipo })));
           let finalParts = sanitizeAiParts(responderEmPartes ? parts : [parts.join(" ")]);
@@ -735,6 +761,9 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
           for (const c of confirmacoesChamado) finalParts.push(c);
           const aiMs = Date.now() - aiStartedAt;
           const tBeforeSend = Date.now();
+          // Vídeo da venda (02/12/2026): antes do vídeo sai só a 1ª bolha ("Olha só, é rapidinho 👇"); o resto da resposta
+          // sai DEPOIS do vídeo. Antes, todas as bolhas saíam primeiro e o comentário passava na frente do vídeo.
+          const depoisDoVideo: string[] = mostrarVideo && finalParts.length > 1 ? finalParts.splice(1) : [];
 
           for (let i = 0; i < finalParts.length; i++) {
             const part = finalParts[i];
@@ -780,6 +809,19 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
               const { enviarVideoApresentacao } = await import("@/lib/prospect.server");
               await enviarVideoApresentacao(companyId, userId, instanceName, number, pushName ?? null);
             } catch (e: any) { console.error("[venda vídeo]", e?.message); }
+            for (const part of depoisDoVideo) {
+              if (!part) continue;
+              try {
+                await new Promise((r) => setTimeout(r, 2500));
+                const typingMs = Math.min(3500, 1200 + Math.floor(part.length * 30));
+                void evoSendPresence(instanceName, number, "composing", typingMs);
+                await new Promise((r) => setTimeout(r, typingMs));
+                await evoSendText(instanceName, number, part);
+                await supabaseAdmin.from("mensagens").insert({
+                  company_id: companyId, user_id: userId, numero: number, contato_nome: pushName ?? null, direcao: "saida", autor: "ia", texto: part,
+                });
+              } catch (e: any) { console.error("[send depois do vídeo]", e?.message); }
+            }
           }
           if (naVenda && mandouLinkSofia) {
             try {

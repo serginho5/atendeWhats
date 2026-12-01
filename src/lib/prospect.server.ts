@@ -209,7 +209,11 @@ export async function ehRespostaAutomatica(companyId: string, numero: string, re
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   if (!data?.created_at || !AUTORES_PROSPECCAO.includes(data.autor)) return false;
   const dt = new Date(recebidaEm).getTime() - new Date(data.created_at).getTime();
-  return (dt >= 0 && dt <= JANELA_AUTOMATICA_MS) || pareceAutomatica(texto);
+  // 02/12/2026: no teste do fluxo, uma pessoa respondeu "rapidinho" e caiu no ramo do robô. Resposta rápida só conta como
+  // robô se também tiver cara de mensagem pronta (longa); curta e natural ("Oi, tudo bem? Tem sim!") é pessoa.
+  const rapida = dt >= 0 && dt <= JANELA_AUTOMATICA_MS;
+  const longa = (texto || "").trim().length > 60;
+  return (rapida && longa) || pareceAutomatica(texto);
 }
 export const MARCADOR_PREVIA =/\[\s*MOSTRAR[_ ]PREVIA\s*\]/gi;
 
@@ -246,6 +250,9 @@ export const linkSofia = (empresa: string) => `https://wa.me/${SOFIA_NUMERO}?tex
 export const MENSAGEM_PEDIR_HUMANO = "Prefiro falar com um humano, assim que possível me retorne.";
 const ATRASO_PEDIR_HUMANO_MS = 20_000;
 export const TEXTO_AGRADECER = "Obrigada pelo seu tempo e pela disponibilidade 😊 Qualquer dúvida, é só me chamar aqui, tá?";
+// 02/12/2026 (teste do fluxo): despedir logo depois do link ficou sem sentido (a pessoa nem tinha ido até a Sofia).
+// Depois do link sai só esta frase; o agradecimento vem quando a pessoa voltar a falar com a Katia.
+export const TEXTO_DEPOIS_LINK = "Te espero lá com ela! Depois me conta o que achou 😊";
 const LOTADA = /lotad|cheia|cheio|n[aã]o (tem|temos|tenho|h[aá])\b|sem (hor[aá]rio|vaga)|tudo (ocupado|tomado)|^\s*n[aã]o\b/i;
 // Abertura respondida por uma pessoa (texto do Sérgio, 2026-11-30), em 3 balões curtos
 export const textoAberturaVenda = (ponte = false) => [
@@ -432,27 +439,29 @@ Regras desta conversa:
 - NUNCA informe preço, valor ou forma de pagamento: diga com leveza que depende do volume de atendimentos e que isso é mostrado na conversa com o Sérgio, nosso gerente de projetos.
 - Se perguntarem se você é robô, não negue: você é a assistente de novos negócios da AW3S.
 - Se a pessoa não tiver interesse, agradeça com educação, deixe o site https://aw3s.com.br e encerre sem insistir.
-- Se a pessoa pedir para falar com alguém ou quiser marcar uma reunião, siga "COMO MARCAR A REUNIÃO" abaixo (com o Sérgio).${blocoAngulo(p.textos)}`;
+- Se a pessoa pedir para falar com alguém ou quiser marcar uma reunião, siga "COMO MARCAR A REUNIÃO" abaixo (com o Sérgio).
+- Mensagens entre colchetes, como [figurinha], [reagiu com 👍] ou [imagem sem texto], são o que a pessoa mandou sem escrever. Figurinha e reação positiva (👍 ❤️ 😊 😍 👏 🙏 😂 🔥) contam como resposta positiva, um "sim". Siga o roteiro como se ela tivesse respondido que sim e não comente que foi uma figurinha.${blocoAngulo(p.textos)}`;
   if (p.status === "entregue") return base + `
 
 ## ESTE CONTATO JÁ PASSOU PELO ROTEIRO (o vídeo e o link da Sofia já foram enviados)
-NUNCA repita o roteiro de vendas: não pergunte da agenda, não reenvie o vídeo, não refaça a apresentação nem a oferta. Responda ao que a pessoa trouxer agora, como uma pessoa prestativa da AW3S. Se ela quiser testar de novo ou perdeu o link, escreva [LINK_SOFIA] na resposta (o sistema troca pelo link). Se for uma dúvida que você não sabe, diga que o Sérgio responde e ofereça marcar a conversa com ele.
+NUNCA repita o roteiro de vendas: não pergunte da agenda, não reenvie o vídeo, não refaça a apresentação nem a oferta. Responda ao que a pessoa trouxer agora, como uma pessoa prestativa da AW3S. Se ela voltou depois de falar com a Sofia (ou comentou a Sofia), pergunte em uma frase o que achou, agradeça o tempo e a disponibilidade dela e ofereça a conversa de 20 minutos com o Sérgio para ver como ficaria na empresa dela. Se ela quiser testar de novo ou perdeu o link, escreva [LINK_SOFIA] na resposta (o sistema troca pelo link). Se for uma dúvida que você não sabe, diga que o Sérgio responde e ofereça marcar a conversa com ele.
 
 ${comoMarcar("Reunião AW3S: Atende+")}`;
   if (p.erro === "video") return base + `
 
 ## ONDE VOCÊ ESTÁ: o vídeo de apresentação (40 s) JÁ foi enviado
-- Se a pessoa mostrou interesse ou reagiu bem ("gostei", "interessante", "legal", "como funciona?", "quanto custa?"…), convide para o teste com a Sofia com esta mensagem (pode ajustar o começo ao que ela disse):
+- Se a pessoa mostrou interesse ou reagiu bem ("gostei", "interessante", "legal", "como funciona?", "quanto custa?", [figurinha], reação positiva…), convide para o teste com a Sofia com esta mensagem (pode ajustar o começo ao que ela disse):
   "Melhor que vídeo é sentir na pele: fala com a Sofia agora e vê ela te responder na hora, tirar dúvida e deixar o horário encaminhado 👉 [LINK_SOFIA]"
-  O sistema troca [LINK_SOFIA] pelo link e manda o agradecimento sozinho: NÃO escreva agradecimento nem despedida nesta mensagem.
-- Se ela não comentou o vídeo ou respondeu algo neutro, pergunte o que achou em uma frase e já ofereça o teste com a Sofia ([LINK_SOFIA]).
+  O sistema troca [LINK_SOFIA] pelo link e manda logo depois "Te espero lá com ela! Depois me conta o que achou 😊": NÃO escreva agradecimento nem despedida nesta mensagem (o agradecimento vem quando ela voltar).
+- Se ela não comentou o vídeo ou respondeu algo neutro, só pergunte o que achou, em uma frase, SEM o link. O convite com [LINK_SOFIA] vem na próxima resposta, quando ela mostrar interesse.
+- O link nunca vai sozinho: ele sempre vem dentro da mensagem do convite acima.
 - Não reenvie o vídeo e não use [MOSTRAR_VIDEO] de novo.
 
 ${comoMarcar("Reunião AW3S: Atende+")}`;
   return base + `
 
 ## ONDE VOCÊ ESTÁ: você convidou para ver como funciona ("Quer que eu te mostre rapidinho…?")
-- Se a pessoa topar (sim, pode, mostra, quero ver, ok, manda…): responda só "Olha só, é rapidinho 👇" e escreva no FINAL da resposta o marcador [MOSTRAR_VIDEO]. O sistema envia o vídeo de 40 segundos logo depois. Use o marcador uma única vez e não diga que "vai mandar um vídeo" sem usá-lo.
+- Se a pessoa topar (sim, pode, mostra, quero ver, ok, manda…, ou mandou [figurinha] ou reação positiva): responda só "Olha só, é rapidinho 👇" e escreva no FINAL da resposta o marcador [MOSTRAR_VIDEO]. Nesta resposta NÃO use [LINK_SOFIA]: o link da Sofia só vem depois que ela comentar o vídeo. O sistema envia o vídeo de 40 segundos logo depois. Use o marcador uma única vez e não diga que "vai mandar um vídeo" sem usá-lo.
 - Se ela perguntar algo antes (quem é você, como funciona, quanto custa, é robô?), responda em 1 ou 2 frases curtas e volte ao convite: "Te mostro num vídeo de 40 segundos, pode ser?".
 - Se ela disser que já tem atendimento ou robô, acolha em uma frase e ofereça mostrar a diferença no vídeo.
 
@@ -519,12 +528,12 @@ export async function concluirLinkSofia(companyId: string, userId: string, insta
     .eq("company_id", companyId).eq("numero", numero).eq("status", "pendente").select("id, ref_externa").maybeSingle();
   if (!p) return false;
   await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
-  await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, [TEXTO_AGRADECER], "ia");
+  await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, [TEXTO_DEPOIS_LINK], "ia");
   try {
     const { emitWebhook } = await import("@/lib/webhooks.server");
     void emitWebhook(companyId, "message.sent", { numero, origem: "link_sofia", ref_externa: p.ref_externa ?? null });
   } catch {}
-  console.log(`[venda atende+] link da Sofia + agradecimento → ${numero.slice(0, 4)}…${numero.slice(-4)}`);
+  console.log(`[venda atende+] link da Sofia + "te espero lá" → ${numero.slice(0, 4)}…${numero.slice(-4)}`);
   return true;
 }
 
