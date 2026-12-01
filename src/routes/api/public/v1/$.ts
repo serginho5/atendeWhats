@@ -110,6 +110,16 @@ async function handle(request: Request) {
         return new Response(JSON.stringify({ error: String(e?.message ?? e) }), { status, headers: { "Content-Type": "application/json" } });
       }
     }
+    if (resource === "entregas") {
+      // Confere se as mensagens enviadas a cada número chegaram (freio de bloqueio da máquina de vendas; só leitura)
+      const { conferirEntregas, ProspectError } = await import("@/lib/prospect.server");
+      try {
+        return Response.json(await conferirEntregas(companyId, body));
+      } catch (e: any) {
+        const status = e instanceof ProspectError ? e.status : 500;
+        return new Response(JSON.stringify({ error: String(e?.message ?? e) }), { status, headers: { "Content-Type": "application/json" } });
+      }
+    }
     if (resource === "reforco") {
       // Reforço da isca (só texto, 1 por contato, só para quem nunca respondeu)
       if (!userId) return new Response(JSON.stringify({ error: "Token sem owner; recrie o token." }), { status: 400 });

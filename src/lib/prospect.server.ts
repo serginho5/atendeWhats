@@ -866,3 +866,47 @@ export async function conferirNumeros(companyId: string, body: any) {
     })),
   };
 }
+
+// POST /api/public/v1?resource=entregas  body: { numeros: ["5519...", ...] } (até 20), 2026-12-01
+// Para o freio de bloqueio da máquina de vendas: diz se as mensagens que enviamos a cada número chegaram no aparelho.
+// Quem bloqueia o chip deixa tudo em 1 tique (SERVER_ACK) para sempre e esconde a foto. Só lê; não envia nada.
+const ENTREGUE = new Set(["DELIVERY_ACK", "READ", "PLAYED", "3", "4", "5"]);
+export async function conferirEntregas(companyId: string, body: any) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const numeros: string[] = (Array.isArray(body?.numeros) ? body.numeros : [])
+    .map((n: any) => String(n || "").replace(/\D/g, "")).filter((n: string) => n.length >= 12 && n.length <= 13).slice(0, 20);
+  if (!numeros.length) throw new ProspectError("envie numeros: [\"5519...\"]", 400, "sem_numeros");
+  const { data: inst } = await (supabaseAdmin as any).from("whatsapp_instances")
+    .select("instance_name, status").eq("company_id", companyId).maybeSingle();
+  if (!inst || inst.status !== "connected") throw new ProspectError("WhatsApp desta empresa não está conectado", 409, "desconectado");
+  const { evoFindMessages, evoProfilePicture, evoCheckNumbers } = await import("@/lib/evolution.server");
+  const resultados = [];
+  for (const numero of numeros) {
+    try {
+      // o jid oficial do número (o 9º dígito pode variar); cai no número cru se a consulta falhar
+      let jid = `${numero}@s.whatsapp.net`;
+      try { const c: any = await evoCheckNumbers(inst.instance_name, [numero]); if (c?.[0]?.jid) jid = c[0].jid; } catch {}
+      const msgs = await evoFindMessages(inst.instance_name, jid);
+      const nossas = msgs.filter((m: any) => m?.key?.fromMe);
+      const statusDe = (m: any) => {
+        const hist = (Array.isArray(m?.MessageUpdate) ? m.MessageUpdate : []).map((u: any) => String(u?.status ?? ""));
+        return [String(m?.status ?? ""), ...hist];
+      };
+      const ts = (m: any) => Number(m?.messageTimestamp || 0) * (Number(m?.messageTimestamp) < 1e12 ? 1000 : 1);
+      const entregues = nossas.filter((m: any) => statusDe(m).some((x) => ENTREGUE.has(x)));
+      resultados.push({
+        numero, jid,
+        enviadas: nossas.length,
+        entregues: entregues.length,
+        respondeu: msgs.some((m: any) => m?.key && !m.key.fromMe),
+        primeiro_envio: nossas.length ? new Date(Math.min(...nossas.map(ts))).toISOString() : null,
+        ultimo_status: nossas.length ? statusDe(nossas.reduce((a: any, b: any) => (ts(b) > ts(a) ? b : a))).filter(Boolean) : [],
+        foto: !!(await evoProfilePicture(inst.instance_name, numero)),
+        ...(body?.debug ? { amostra: nossas.slice(0, 2) } : {}),
+      });
+    } catch (e: any) {
+      resultados.push({ numero, erro: String(e?.message ?? e).slice(0, 200) });
+    }
+  }
+  return { resultados };
+}

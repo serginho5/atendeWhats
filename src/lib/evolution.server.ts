@@ -187,6 +187,23 @@ export async function evoSendVideo(instanceName: string, number: string, url: st
   });
 }
 
+// Entrega (2026-12-01, freio de bloqueio da máquina de vendas): mensagens de uma conversa e foto do contato.
+// Na v2 cada mensagem traz "status" (PENDING, SERVER_ACK = 1 tique, DELIVERY_ACK = 2 tiques, READ, PLAYED)
+// e, em algumas versões, a lista MessageUpdate com o histórico de status.
+export async function evoFindMessages(instanceName: string, remoteJid: string, limite = 30) {
+  const r: any = await evo(`/chat/findMessages/${encodeURIComponent(instanceName)}`, {
+    method: "POST",
+    json: { where: { key: { remoteJid } }, page: 1, offset: limite },
+  });
+  return (r?.messages?.records ?? r?.records ?? (Array.isArray(r) ? r : [])) as any[];
+}
+export async function evoProfilePicture(instanceName: string, number: string): Promise<string | null> {
+  try {
+    const r: any = await evo(`/chat/fetchProfilePictureUrl/${encodeURIComponent(instanceName)}`, { method: "POST", json: { number } });
+    return r?.profilePictureUrl || null;
+  } catch { return null; }
+}
+
 export async function evoSendText(instanceName: string, number: string, text: string) {
   return evo(`/message/sendText/${encodeURIComponent(instanceName)}`, {
     method: "POST",
