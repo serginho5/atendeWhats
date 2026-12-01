@@ -758,6 +758,10 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
           }
 
           if (confirmacaoAgenda) finalParts.push(confirmacaoAgenda);
+          // Sofia no teste vindo da Katia (02/12/2026): depois da reunião confirmada, agradece e encerra (depois da confirmação, nessa ordem)
+          if (sofiaTeste && confirmacaoAgenda && /^Prontinho/.test(confirmacaoAgenda)) {
+            finalParts.push("Muito obrigada pelo seu tempo e pela conversa 😊 O Sérgio te espera no horário marcado. Até lá!");
+          }
           for (const c of confirmacoesChamado) finalParts.push(c);
           const aiMs = Date.now() - aiStartedAt;
           const tBeforeSend = Date.now();
