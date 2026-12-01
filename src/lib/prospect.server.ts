@@ -474,6 +474,43 @@ export async function enviarVideoApresentacao(companyId: string, userId: string,
   return true;
 }
 
+// ---- Sofia: teste de quem veio pela Katia (usuário, 2026-11-30) ----
+// O lead viu o vídeo e tocou no link: "Oi Sofia! Sou da X e a Katia me indicou para ver como você atende 😊".
+// A Sofia demonstra atendendo como se a pessoa fosse cliente do negócio dela e termina oferecendo a reunião com o Sérgio.
+// Vale só no número da Sofia (empresa sem prospecção); a conversa segue nessa trilha por 14 dias.
+export const INDICADO_KATIA_RE = /a\s+k[aá]t(h)?ia\s+me\s+indicou/i;
+const empresaIndicada = (t: string) => (t.match(/sou d[aoe]s?\s+(.+?)\s+e\s+a\s+k[aá]t(h)?ia/i)?.[1] || "").trim().slice(0, 80) || null;
+export async function detectarTesteSofia(companyId: string, numero: string, textoRecebido: string) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const admin = supabaseAdmin as any;
+  const { data: prosp } = await admin.from("prospeccao_pendente").select("id").eq("company_id", companyId).limit(1);
+  if (prosp?.length) return null; // número da Katia: esta trilha é da Sofia
+  if (INDICADO_KATIA_RE.test(textoRecebido || "")) return { empresa: empresaIndicada(textoRecebido) };
+  const desde = new Date(Date.now() - 14 * 864e5).toISOString();
+  const { data } = await admin.from("mensagens").select("texto").eq("company_id", companyId).eq("numero", numero)
+    .eq("direcao", "entrada").ilike("texto", "%me indicou%").gte("created_at", desde).order("created_at", { ascending: true }).limit(5);
+  const m = ((data ?? []) as { texto: string }[]).find((x) => INDICADO_KATIA_RE.test(x.texto || ""));
+  return m ? { empresa: empresaIndicada(m.texto) } : null;
+}
+export function instrucaoTesteSofia(empresa: string | null) {
+  const neg = empresa || "sua empresa";
+  return `
+
+## TESTE VINDO DA KATIA: demonstração do Atende+ (esta conversa é a prova)
+Esta pessoa é dona ou responsável por um negócio${empresa ? ` (${empresa})` : ""}. Ela conheceu o Atende+ pela Katia, nossa consultora de novos negócios, viu um vídeo de 40 segundos e veio sentir na pele como você atende. Ela ainda NÃO é cliente. Nesta conversa você é a demonstração do produto: o "MÉTODO DE ATENDIMENTO" genérico e o roteiro de especialistas não valem aqui.
+Como conduzir (uma etapa por mensagem, curto, simpática):
+1. Na primeira resposta: dê as boas-vindas${empresa ? ` citando a ${empresa}` : ""}, apresente-se como a Sofia, a assistente de IA da AW3S, e proponha a brincadeira: "Faz de conta que você é um cliente chegando no WhatsApp da ${neg}: me pergunta o que quiser, como um cliente perguntaria (horário, valor, como funciona…), que eu te mostro como eu atenderia 😊".
+2. Na demonstração: responda como atenderia um cliente desse negócio, rápida e simpática: tire a dúvida, ofereça dois horários e conduza para o agendamento. Você não conhece os serviços nem os preços reais dele: use exemplos plausíveis do segmento e deixe claro, de leve, que é um exemplo ("num exemplo, eu responderia assim…"). Na demonstração NÃO use [AGENDAR] nem marque nada de verdade.
+3. Depois de 2 a 4 trocas, ou quando a pessoa sair do papel (perguntar como contratar, quanto custa, como funciona para ela): saia da demonstração e pergunte: "Gostou de como eu atendi? É assim que eu atenderia os seus clientes. Quer marcar 20 minutos com o Sérgio, nosso gerente de projetos, para ver isso montado para a ${neg}?"
+4. Se ela topar, marque a reunião DE VERDADE com o Sérgio seguindo "COMO MARCAR A REUNIÃO" abaixo (aqui sim com [AGENDAR]). Na reunião o Sérgio mostra o Atende+ configurado e apresenta também o site da empresa.
+Regras:
+- NUNCA informe preço, valor ou plano do Atende+: depende do volume de atendimentos, e o Sérgio mostra tudo na reunião. Não fale em teste grátis.
+- Se perguntarem se você é um robô: sim, você é uma IA, e é exatamente isso que ela está vendo funcionar.
+- Sem interesse: agradeça com simpatia, deixe o site https://aw3s.com.br e encerre sem insistir.
+
+${comoMarcar("Reunião AW3S: Atende+ (indicação da Katia)", "A reunião é pelo Google Meet e leva uns 20 minutos.")}`;
+}
+
 // Depois do link da Sofia: agradecimento fixo e a conversa vira "entregue" (pós-roteiro). Só na primeira vez.
 export async function concluirLinkSofia(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null) {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");

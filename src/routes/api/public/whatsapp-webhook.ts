@@ -406,6 +406,15 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
             } catch (e: any) { console.error("[parceiro abertura]", e?.message); }
           }
 
+          // Sofia (2026-11-30): lead que veio pela Katia ("…a Katia me indicou…") faz o teste do Atende+ com ela
+          let sofiaTeste: { empresa: string | null } | null = null;
+          if (!iscaPendente && !parceiroTrilha) {
+            try {
+              const { detectarTesteSofia } = await import("@/lib/prospect.server");
+              sofiaTeste = await detectarTesteSofia(companyId, number, text);
+            } catch (e: any) { console.error("[sofia teste]", e?.message); }
+          }
+
           const historico = (histDesc ?? []).slice().reverse();
 
           const estagioAtual = cardRow?.status || stages[0]?.nome || "Conversas";
@@ -417,14 +426,14 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
           // Horários livres de verdade (2026-11-24): consultados uma vez e entregues à IA — vale para a Sofia,
           // para os agentes dos clientes (agendamento ativo) e para a Katia (prospecção). Antes só a Katia via a agenda.
           let livresTexto: string | null = null;
-          const querAgenda = !!googleIntegration?.conectado && (!!(cfg as any)?.agendamento_ativo || !!iscaPendente || !!parceiroTrilha);
+          const querAgenda = !!googleIntegration?.conectado && (!!(cfg as any)?.agendamento_ativo || !!iscaPendente || !!parceiroTrilha || !!sofiaTeste);
           if (querAgenda) {
             try {
               const { parseJanelaAgendamento, duracaoMinutos, antecedenciaMinutos } = await import("@/lib/ai-prompt");
               const { horariosLivresEmpresa } = await import("@/lib/google.server");
               const j = parseJanelaAgendamento((cfg as any)?.horarios_disponiveis);
-              const duracaoMin = iscaPendente || parceiroTrilha ? 30 : duracaoMinutos((cfg as any)?.duracao_padrao);
-              const antecedenciaMin = iscaPendente || parceiroTrilha ? 60 : antecedenciaMinutos((cfg as any)?.antecedencia_min);
+              const duracaoMin = iscaPendente || parceiroTrilha || sofiaTeste ? 30 : duracaoMinutos((cfg as any)?.duracao_padrao);
+              const antecedenciaMin = iscaPendente || parceiroTrilha || sofiaTeste ? 60 : antecedenciaMinutos((cfg as any)?.antecedencia_min);
               const livres = await horariosLivresEmpresa(supabaseAdmin, companyId, { ...j, duracaoMin, antecedenciaMin, quantosDias: 2 });
               const porDia: Record<string, string[]> = {};
               for (const h of livres) (porDia[h.dia] ||= []).push(`${h.hora} (${h.inicio})`);
@@ -460,7 +469,7 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
             googleConectado: !!googleIntegration?.conectado,
             horariosLivres: livresTexto,
             primeiraMensagem,
-            semBlocoAgenda: !!iscaPendente || !!parceiroTrilha,
+            semBlocoAgenda: !!iscaPendente || !!parceiroTrilha || !!sofiaTeste,
           });
           if (iscaPendente) {
             const { instrucaoIsca } = await import("@/lib/prospect.server");
@@ -470,6 +479,20 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
               system += `\n\nHORÁRIOS LIVRES DE VERDADE na agenda do Sérgio (blocos de 30 min; consultado agora, use só estes):\n` +
                 livresTexto.replace("pergunte o dia de preferência e diga que a equipe confirma o horário", "peça um dia de preferência e diga que o Sérgio confirma") +
                 `\nPara marcar, use o horário de início exato entre parênteses e termine 30 min depois.`;
+            }
+          }
+
+          if (sofiaTeste) {
+            const { instrucaoTesteSofia } = await import("@/lib/prospect.server");
+            system += instrucaoTesteSofia(sofiaTeste.empresa);
+            if (livresTexto) {
+              system += `
+
+HORÁRIOS LIVRES DE VERDADE na agenda do Sérgio (blocos de 30 min; consultado agora, use só estes):
+` +
+                livresTexto.replace("pergunte o dia de preferência e diga que a equipe confirma o horário", "peça um dia de preferência e diga que o Sérgio confirma") +
+                `
+Para marcar, use o horário de início exato entre parênteses e termine 30 min depois.`;
             }
           }
 
@@ -486,7 +509,7 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
           // Roteador de especialistas (2026-11-24): sem especialistas ativos não faz nada; a Katia (prospecção) tem trilha própria.
           // Especialista de Projetos (2026-11-27): consulta a gestão da AW3S e pode abrir chamado (src/lib/gestao.server.ts).
           let usarGestao = false;
-          if (!iscaPendente && !parceiroTrilha) {
+          if (!iscaPendente && !parceiroTrilha && !sofiaTeste) {
             try {
               const { carregarEspecialistas, rotearEspecialista, blocoEspecialista, registrarEspecialista, GERAL } = await import("@/lib/specialists.server");
               const especialistas = await carregarEspecialistas(supabaseAdmin, companyId);
