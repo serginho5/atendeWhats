@@ -395,6 +395,46 @@ export async function apresentarDado(companyId: string, userId: string, instance
   return true;
 }
 
+// Roteiro "solto" (02/12/2026, pedido do usuário: as respostas pareciam robô de antigamente). Os textos do Sérgio viram a
+// BASE: a IA da empresa reescreve cada balão reagindo ao que a pessoa acabou de mandar (se perguntou algo, responde em meia
+// frase antes), mantendo a mesma quantidade de balões, a mesma ordem, o "Meu nome é Katia" e a pergunta final.
+// Qualquer falha (erro, demora, formato errado) devolve os textos fixos: a conversa nunca fica sem resposta.
+async function personalizarBaloes(companyId: string, base: string[], recebido: string, situacao: string): Promise<string[]> {
+  if (!recebido?.trim()) return base;
+  try {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: cfg } = await (supabaseAdmin as any).from("agent_config")
+      .select("ai_provider, ai_model, openai_api_key, anthropic_api_key").eq("company_id", companyId).maybeSingle();
+    const { lovableAiChat } = await import("@/lib/lovable-ai.server");
+    const sistema = `Você é a Katia, consultora de novos negócios da AW3S, conversando pelo WhatsApp com o dono ou a dona de um negócio.
+${situacao}
+A pessoa acabou de responder: "${recebido.replace(/"/g, "'").slice(0, 500)}"
+Abaixo estão as mensagens-base que você vai mandar agora, em balões separados. Reescreva cada uma para soar natural e REAGIR ao que a pessoa disse:
+- o 1º balão começa reagindo de verdade à resposta dela (se ela fez uma pergunta, responda em meia frase antes de seguir; se mandou figurinha ou algo curto, reaja com leveza);
+- mantenha a MESMA quantidade de balões, a mesma ordem e a mesma ideia de cada um; mantenha "Meu nome é Katia" onde aparece;
+- o último balão continua sendo a mesma pergunta-convite, terminando com "?";
+- frases curtas, tom de conversa, no máximo 1 emoji por balão; nunca fale de preço, teste grátis ou resultado garantido; não diga que é humana.
+Responda SOMENTE com um array JSON de strings, um item por balão. Mensagens-base:
+${JSON.stringify(base)}`;
+    const corrida = lovableAiChat([{ role: "system", content: sistema }, { role: "user", content: recebido.slice(0, 500) }], {
+      provider: cfg?.ai_provider || "gemini", model: cfg?.ai_model || "google/gemini-flash-lite-latest",
+      openaiKey: cfg?.openai_api_key || "", anthropicKey: cfg?.anthropic_api_key || "",
+    });
+    const limite = new Promise<string>((_, rej) => setTimeout(() => rej(new Error("tempo")), 15000));
+    const bruto = String(await Promise.race([corrida, limite]));
+    const json = bruto.slice(bruto.indexOf("["), bruto.lastIndexOf("]") + 1);
+    const novos = JSON.parse(json);
+    const ok = Array.isArray(novos) && novos.length === base.length && novos.every((t) => typeof t === "string" && t.trim().length > 3 && t.length < 600)
+      && /\?\s*\S{0,3}\s*$/.test(novos[novos.length - 1]) && !/R\$|gr[aá]tis|garant/i.test(novos.join(" "))
+      && (!base.join(" ").includes("Meu nome é Katia") || novos.join(" ").includes("Katia"));
+    if (!ok) { console.warn("[venda] balões personalizados fora do formato; usei os fixos"); return base; }
+    return novos.map((t: string) => t.trim());
+  } catch (e: any) {
+    console.warn(`[venda] personalizar balões falhou (${String(e?.message || e).slice(0, 80)}); usei os fixos`);
+    return base;
+  }
+}
+
 // Trilha de venda: os textos do Sérgio saem fixos (sem IA) nas primeiras respostas de uma pessoa. true = respondeu.
 async function abrirVenda(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null, pend: { id: string; textos: string[]; erro?: string | null; status?: string }, recebido = "") {
   if (pend.status && pend.status !== "pendente") return false;
@@ -421,6 +461,11 @@ async function abrirVenda(companyId: string, userId: string, instanceName: strin
   q = etapa === null ? q.is("erro", null) : q.eq("erro", etapa);
   const { data: travou } = await q.select("id");
   if (!travou?.length) return false;
+  const situacao = etapa === "pediu_pessoa"
+    ? "Antes, um robô de atendimento automático da empresa respondeu e você pediu para falar com uma pessoa; agora uma pessoa respondeu."
+    : proxima === "ponte" ? "Você perguntou como estava a agenda da semana e a pessoa disse que está cheia ou sem horário."
+    : "Você perguntou como estava a agenda da semana e a pessoa respondeu.";
+  textos = await personalizarBaloes(companyId, textos, recebido, situacao);
   await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, textos, "ia");
   console.log(`[venda atende+] ${etapa ?? "abertura"} → ${proxima} ${numero.slice(0, 4)}…${numero.slice(-4)}`);
   return true;
@@ -461,7 +506,7 @@ ${comoMarcar("Reunião AW3S: Atende+")}`;
   return base + `
 
 ## ONDE VOCÊ ESTÁ: você convidou para ver como funciona ("Quer que eu te mostre rapidinho…?")
-- Se a pessoa topar (sim, pode, mostra, quero ver, ok, manda…, ou mandou [figurinha] ou reação positiva): responda só "Olha só, é rapidinho 👇" e escreva no FINAL da resposta o marcador [MOSTRAR_VIDEO]. Nesta resposta NÃO use [LINK_SOFIA]: o link da Sofia só vem depois que ela comentar o vídeo. O sistema envia o vídeo de 40 segundos logo depois. Use o marcador uma única vez e não diga que "vai mandar um vídeo" sem usá-lo.
+- Se a pessoa topar (sim, pode, mostra, quero ver, ok, manda…, ou mandou [figurinha] ou reação positiva): responda com UMA frase curta e natural que reaja ao que ela disse e anuncie o vídeo (por exemplo "Olha só, é rapidinho 👇" ou, se ela fez uma pergunta, responda em meia frase e diga que o vídeo mostra), e escreva no FINAL da resposta o marcador [MOSTRAR_VIDEO]. Nesta resposta NÃO use [LINK_SOFIA]: o link da Sofia só vem depois que ela comentar o vídeo. O sistema envia o vídeo de 40 segundos logo depois. Use o marcador uma única vez e não diga que "vai mandar um vídeo" sem usá-lo.
 - Se ela perguntar algo antes (quem é você, como funciona, quanto custa, é robô?), responda em 1 ou 2 frases curtas e volte ao convite: "Te mostro num vídeo de 40 segundos, pode ser?".
 - Se ela disser que já tem atendimento ou robô, acolha em uma frase e ofereça mostrar a diferença no vídeo.
 
