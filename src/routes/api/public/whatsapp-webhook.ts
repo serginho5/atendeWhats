@@ -5,6 +5,8 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
     handlers: {
       POST: async ({ request }) => {
         const t0 = Date.now();
+        // Vez da conversa (2026-12-05): liberada no finally, em qualquer saída do handler
+        let liberarVez: (() => void) | null = null;
         try {
           const payload: any = await request.json().catch(() => ({}));
           const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -309,6 +311,17 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
             await new Promise((r) => setTimeout(r, bufferSec * 1000));
           }
 
+          // Uma resposta por vez nesta conversa (2026-12-05, src/lib/vez-conversa.server.ts). Quem chega enquanto a IA
+          // responde espera ela terminar e só então lê o histórico, já com tudo o que ela mandou. Se a resposta anterior
+          // já leu esta mensagem, não responde de novo.
+          const vez = await import("@/lib/vez-conversa.server");
+          const chaveVez = vez.chaveConversa(companyId, number);
+          liberarVez = await vez.pegarVez(chaveVez);
+          if (vez.jaLida(chaveVez, myCreatedAt)) {
+            await upsertCard(supabaseAdmin, companyId, userId, number, pushName, text, stages);
+            return new Response("ja-respondida", { status: 200 });
+          }
+
           // As 5 leituras abaixo são independentes — em paralelo economiza ~4 idas ao banco.
           const [
             { data: newer },
@@ -362,6 +375,16 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
             await upsertCard(supabaseAdmin, companyId, userId, number, pushName, text, stages);
             return new Response("human-active", { status: 200 });
           }
+          // Esta resposta leu tudo o que a pessoa mandou até agora: quem chegou antes e está esperando a vez não responde de novo
+          const lidaAteAqui = [myCreatedAt, ...(histDesc ?? []).filter((m: any) => m.direcao === "entrada").map((m: any) => String(m.created_at))]
+            .sort().pop() as string;
+          vez.marcarLida(chaveVez, lidaAteAqui);
+          // Chegou mensagem nova depois do que esta resposta leu? (a Katia para de mandar balões e a próxima resposta assume)
+          const chegouNova = async () => {
+            const { data } = await supabaseAdmin.from("mensagens").select("id").eq("company_id", companyId).eq("numero", number)
+              .eq("direcao", "entrada").gt("created_at", lidaAteAqui).limit(1);
+            return !!data?.length;
+          };
 
           // Isca em duas etapas (prospecção): se há prévia guardada para este contato, a IA conversa com o
           // material da isca no contexto e decide a hora de mostrar os prints (marcador [MOSTRAR_PREVIA]).
@@ -654,6 +677,11 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
           rawReply = rawReply.replace(MARCADOR_LINK_SOFIA, linkSofia(naVenda ? empresaDoMaterial(iscaPendente!.textos) : "")).trim();
           const { parts, stage, agendar, valor: valorGanho, handoff } = parseAiOutput(rawReply, stages.map((s) => ({ nome: s.nome, tipo: s.tipo })));
           let finalParts = sanitizeAiParts(responderEmPartes ? parts : [parts.join(" ")]);
+          // Katia (prospecção e parceiros), 2026-12-05: nunca manda de novo um balão que já saiu nesta conversa
+          if (iscaPendente || parceiroTrilha) {
+            const jaEnviadas = historico.filter((m: any) => m.direcao === "saida").map((m: any) => String(m.texto || ""));
+            finalParts = vez.semRepetidas(finalParts, jaEnviadas, `[katia ${number.slice(-4)}]`);
+          }
           // Trilha de parceiro: nunca chamar pelo nome do cadastro/WhatsApp (o número pode estar salvo com outro nome),
           // a não ser que a própria pessoa tenha dito o nome na conversa.
           if (parceiroTrilha) {
@@ -772,6 +800,13 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
           for (let i = 0; i < finalParts.length; i++) {
             const part = finalParts[i];
             if (!part) continue;
+            // A pessoa escreveu de novo enquanto a Katia mandava os balões: para aqui; a próxima resposta lê tudo e segue dali
+            if (i > 0 && (iscaPendente || parceiroTrilha) && await chegouNova().catch(() => false)) {
+              console.log(`[katia ${number.slice(-4)}] chegou mensagem nova; ${finalParts.length - i} balão(ões) não enviado(s)`);
+              finalParts = finalParts.slice(0, i);
+              depoisDoVideo.length = 0;
+              break;
+            }
             try {
               // A Evolution segura a requisição de presença pelo `delay` inteiro, então
               // NÃO dá await nela (antes isso dobrava o tempo de "digitando" de cada parte).
@@ -815,6 +850,7 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
             } catch (e: any) { console.error("[venda vídeo]", e?.message); }
             for (const part of depoisDoVideo) {
               if (!part) continue;
+              if (await chegouNova().catch(() => false)) break;
               try {
                 await new Promise((r) => setTimeout(r, 2500));
                 const typingMs = Math.min(3500, 1200 + Math.floor(part.length * 30));
@@ -883,6 +919,8 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
         } catch (e: any) {
           console.error("[webhook]", e?.message, e?.stack);
           return new Response("error", { status: 200 });
+        } finally {
+          liberarVez?.();
         }
       },
       GET: async () => new Response("Atende+Empresas webhook online", { status: 200 }),
