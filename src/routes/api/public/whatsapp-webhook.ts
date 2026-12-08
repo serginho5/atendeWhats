@@ -414,6 +414,13 @@ export const Route = createFileRoute("/api/public/whatsapp-webhook")({
                 return new Response("human-active-prospect", { status: 200 });
               }
             }
+            {
+              const { encerrarVendaSeNegativo } = await import("@/lib/prospect.server");
+              if (await encerrarVendaSeNegativo(companyId, userId, instanceName, number, pushName ?? null, text)) {
+                await upsertCard(supabaseAdmin, companyId, userId, number, pushName, text, stages);
+                return new Response("venda-encerrada", { status: 200 });
+              }
+            }
             iscaPendente = await buscarIscaPendente(companyId, number, text);
             // Uma pessoa respondeu depois do pedido: sai o texto fixo com o dado real (sem IA nesta mensagem)
             if (iscaPendente && await apresentarDado(companyId, userId, instanceName, number, pushName ?? null, iscaPendente, text)) {
@@ -659,7 +666,9 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
           // [LINK_SOFIA] vira o link wa.me da Sofia com o nome da empresa, e o sistema agradece logo depois.
           const { MARCADOR_VIDEO, MARCADOR_LINK_SOFIA, MARCADOR_VENDA, linkSofia, empresaDoMaterial } = await import("@/lib/prospect.server");
           const naVenda = !!iscaPendente && (iscaPendente.textos || [])[0] === MARCADOR_VENDA;
-          const mostrarVideo = naVenda && new RegExp(MARCADOR_VIDEO.source, "i").test(rawReply);
+          // Na trilha da prévia do painel não há vídeo: a demonstração é o painel com a marca da empresa
+          const naTrilhaPrevia = naVenda && (iscaPendente!.textos || []).some((t) => /^PREVIA:/i.test(t || ""));
+          const mostrarVideo = naVenda && !naTrilhaPrevia && new RegExp(MARCADOR_VIDEO.source, "i").test(rawReply);
           rawReply = rawReply.replace(MARCADOR_VIDEO, "").trim();
           // Link da Sofia (02/12/2026, teste do fluxo): na venda, só depois que o vídeo JÁ foi enviado numa resposta anterior
           // (nunca junto com o vídeo) e nunca sozinho numa bolha: com pouco texto, vira a mensagem padrão do convite.
@@ -675,8 +684,33 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
             if (semLink.length < 40) rawReply = "Melhor que vídeo é sentir na pele: fala com a Sofia agora e vê ela te responder na hora, tirar dúvida e deixar o horário encaminhado 👉 [LINK_SOFIA]";
           }
           rawReply = rawReply.replace(MARCADOR_LINK_SOFIA, linkSofia(naVenda ? empresaDoMaterial(iscaPendente!.textos) : "")).trim();
+          // Roteiro direto com a prévia do painel (08/12/2026): [LINK_PREVIA] só depois do "sim" (etapa ofereceu, ou reenvio),
+          // [CONFIGURAR] avança para a pergunta de configurar o número, [ENCERRAR] fecha a prospecção sem insistir.
+          let extrasPrevia: string[] = [];
+          {
+            const P = await import("@/lib/prospect.server");
+            const urlPrevia = naVenda ? P.previaDoMaterial(iscaPendente!.textos) : "";
+            const temLink = new RegExp(P.MARCADOR_LINK_PREVIA.source, "i").test(rawReply);
+            const temConfig = new RegExp(P.MARCADOR_CONFIGURAR.source, "i").test(rawReply);
+            const temFim = new RegExp(P.MARCADOR_ENCERRAR.source, "i").test(rawReply);
+            rawReply = rawReply.replace(P.MARCADOR_LINK_PREVIA, "").replace(P.MARCADOR_CONFIGURAR, "").replace(P.MARCADOR_ENCERRAR, "").trim();
+            if (urlPrevia) {
+              if (temFim) {
+                await P.encerrarVenda(companyId, number);
+                if (!rawReply) rawReply = P.TEXTO_ENCERRAR;
+                console.log(`[venda] sem interesse → encerrada ${number.slice(-4)}`);
+              } else if (temLink && ["ofereceu", "previa", "configurar"].includes(etapaVenda || "")) {
+                if (etapaVenda === "ofereceu") await P.avancarEtapaVenda(companyId, number, "ofereceu", "previa");
+                rawReply = rawReply.replace(/aqui est[aá]:?\s*$/i, "").trim();
+                extrasPrevia = [`Aqui está: ${urlPrevia}`, P.TEXTO_DEPOIS_PREVIA];
+              } else if (temConfig && etapaVenda === "previa") {
+                await P.avancarEtapaVenda(companyId, number, "previa", "configurar");
+                if (!/configur/i.test(rawReply)) extrasPrevia = [P.TEXTO_CONFIGURAR];
+              }
+            }
+          }
           const { parts, stage, agendar, valor: valorGanho, handoff } = parseAiOutput(rawReply, stages.map((s) => ({ nome: s.nome, tipo: s.tipo })));
-          let finalParts = sanitizeAiParts(responderEmPartes ? parts : [parts.join(" ")]);
+          let finalParts = [...sanitizeAiParts(responderEmPartes ? parts : [parts.join(" ")]), ...extrasPrevia];
           // Katia (prospecção e parceiros), 2026-12-05: nunca manda de novo um balão que já saiu nesta conversa
           if (iscaPendente || parceiroTrilha) {
             const jaEnviadas = historico.filter((m: any) => m.direcao === "saida").map((m: any) => String(m.texto || ""));

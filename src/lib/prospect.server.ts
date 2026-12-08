@@ -91,7 +91,7 @@ export async function enviarProspeccao(companyId: string, userId: string, body: 
   const forcar = body?.forcar === true;
   // Isca em duas etapas (2026-11-13): "pendente" = { textos, imagens } guardados e entregues quando o contato responder
   const pendente = body?.pendente && typeof body.pendente === "object" ? {
-    textos: (Array.isArray(body.pendente.textos) ? body.pendente.textos : []).map((t: any) => String(t || "").trim()).filter(Boolean).slice(0, 4),
+    textos: (Array.isArray(body.pendente.textos) ? body.pendente.textos : []).map((t: any) => String(t || "").trim()).filter(Boolean).slice(0, 5),
     imagens: (Array.isArray(body.pendente.imagens) ? body.pendente.imagens : []).slice(0, 3) as Imagem[],
   } : null;
 
@@ -261,6 +261,61 @@ export const textoAberturaVenda = (ponte = false) => [
   "Quer que eu te mostre rapidinho como isso funciona na prática?",
 ];
 export const TEXTO_PONTE_LOTADA = "Que ótimo sinal! E com a agenda cheia, quem responde o WhatsApp enquanto vocês atendem?";
+// ---- Roteiro direto com a prévia do painel (Atende+ Conecta, usuário, 08/12/2026) ----
+// A máquina gera a prévia do painel com o nome e o logo do lead e manda "PREVIA: <url>" no material.
+// Cada mensagem da Katia termina pedindo uma decisão; ela só avança com o "sim":
+// null → "ofereceu" (Posso te mandar o link?) → "previa" (link + "me diz o que achou") → "configurar"
+// (Quer que a gente configure o número?) → reunião com o Sérgio. "Não tenho interesse" em qualquer ponto: agradece e encerra.
+// Sem PREVIA no material, vale o roteiro antigo (vídeo + Sofia).
+export const MARCADOR_LINK_PREVIA = /\[\s*LINK[_ ]PR[EÉ]VIA\s*\]/gi;
+export const MARCADOR_CONFIGURAR = /\[\s*CONFIGURAR\s*\]/gi;
+export const MARCADOR_ENCERRAR = /\[\s*ENCERRAR\s*\]/gi;
+export const TEXTO_DEPOIS_PREVIA = "Assim que visualizar, volta aqui e me diz o que achou!";
+export const TEXTO_CONFIGURAR = "Quer que a gente configure o número de vocês no sistema?";
+export const TEXTO_ENCERRAR = "Tudo bem, obrigada pelo seu tempo! Se mudar de ideia, é só me chamar por aqui 😊";
+export const TEXTO_REUNIAO = "Perfeito! Em 20 minutos o Sérgio te mostra como deixar todo cliente que chama no WhatsApp respondido na hora aí, e a nossa equipe configura tudo. Fica melhor amanhã de manhã ou à tarde?";
+export const previaDoMaterial = (textos?: string[]) => ((textos || []).find((t) => /^PREVIA:/i.test(t || "")) || "").replace(/^PREVIA:\s*/i, "").trim();
+const nichoDoMaterial = (textos?: string[]) => ((textos || []).find((t) => /^NICHO:/i.test(t || "")) || "").replace(/^NICHO:\s*/i, "").trim();
+// Nome do Maps vem com sufixos ("Dra Iara Rodrigues | Dentista | Uberlândia"): fica só o nome, com o artigo certo
+export function nomeComArtigo(empresa: string) {
+  const nome = (empresa || "").split(/\s+[|–-]\s+/)[0].trim();
+  if (!nome) return "de vocês";
+  return /^(consult[oó]rio|centro|instituto|espa[cç]o|studio|est[uú]dio|dr\.?\s|doutor|grupo|n[uú]cleo)/i.test(nome) ? `do ${nome}` : `da ${nome}`;
+}
+export function textoAberturaPrevia(textos: string[], situacao: "pessoa" | "lotada" | "robo", minutosAteResposta = 999) {
+  const clinica = /cl[ií]nic|dent|odont|est[eé]tic|m[eé]dic|consult/i.test(nichoDoMaterial(textos)) ? "chama a próxima clínica da lista" : "procura o próximo da lista";
+  const dor = situacao === "lotada"
+    ? "Que ótimo sinal! E com a agenda cheia, quem responde o WhatsApp enquanto vocês atendem? Meu nome é Katia, da AW3S 😊"
+    : situacao === "robo"
+      ? `Oi! Obrigada pelo retorno${minutosAteResposta <= 60 ? " rápido" : ""} 😊 Meu nome é Katia, da AW3S. Vi na prática como é a correria aí: a mensagem automática travou e precisei pedir pra falar com você.`
+      : `Que bom! Meu nome é Katia, da AW3S 😊 Quando a agenda aperta, o WhatsApp vira uma loucura, e quem fica sem resposta por alguns minutos ${clinica}.`;
+  return [dor, `Montei um painel de agenda e atendimento com a marca ${nomeComArtigo(empresaDoMaterial(textos))}, para vocês verem como fica quando todo cliente que chama no WhatsApp é respondido na hora. Posso te mandar o link?`];
+}
+// "Não tenho interesse" já na resposta (antes da IA): agradece e encerra, sem insistir e sem reforço. true = encerrou.
+export async function encerrarVendaSeNegativo(companyId: string, userId: string, instanceName: string, numero: string, contatoNome: string | null, recebido: string) {
+  if (!NEGATIVO.test(recebido || "")) return false;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const admin = supabaseAdmin as any;
+  const { data } = await admin.from("prospeccao_pendente").select("id, textos").eq("company_id", companyId).eq("numero", numero).eq("status", "pendente").maybeSingle();
+  if (!data || (data.textos || [])[0] !== MARCADOR_VENDA || !previaDoMaterial(data.textos)) return false;
+  const { data: travou } = await admin.from("prospeccao_pendente").update({ status: "cancelado", erro: "sem interesse" }).eq("id", data.id).eq("status", "pendente").select("id");
+  if (!travou?.length) return false;
+  await enviarComoKatia(companyId, userId, instanceName, numero, contatoNome, [TEXTO_ENCERRAR], "ia");
+  console.log(`[venda atende+] sem interesse → encerrada ${numero.slice(0, 4)}…${numero.slice(-4)}`);
+  return true;
+}
+// Troca de etapa com trava (só sai da etapa esperada). true = trocou.
+export async function avancarEtapaVenda(companyId: string, numero: string, de: string, para: string) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data } = await (supabaseAdmin as any).from("prospeccao_pendente").update({ erro: para })
+    .eq("company_id", companyId).eq("numero", numero).eq("status", "pendente").eq("erro", de).select("id");
+  return !!data?.length;
+}
+export async function encerrarVenda(companyId: string, numero: string) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  await (supabaseAdmin as any).from("prospeccao_pendente").update({ status: "cancelado", erro: "sem interesse" })
+    .eq("company_id", companyId).eq("numero", numero).eq("status", "pendente");
+}
 // Robô respondeu e depois uma pessoa (texto do Sérgio, 2026-11-30), em 4 balões
 export function textoRoboVenda(minutosAteResposta: number, roboTemMenu: boolean) {
   return [
@@ -413,7 +468,7 @@ Abaixo estão as mensagens-base que você vai mandar agora, em balões separados
 - o 1º balão começa reagindo de verdade à resposta dela (se ela fez uma pergunta, responda em meia frase antes de seguir; se mandou figurinha ou algo curto, reaja com leveza);
 - mantenha a MESMA quantidade de balões, a mesma ordem e a mesma ideia de cada um; mantenha "Meu nome é Katia" onde aparece;
 - o último balão continua sendo a mesma pergunta-convite, terminando com "?";
-- frases curtas, tom de conversa, no máximo 1 emoji por balão; nunca fale de preço, teste grátis ou resultado garantido; não diga que é humana.
+- frases curtas, tom de conversa, no máximo 1 emoji por balão; nunca fale de preço, teste grátis ou resultado garantido; não diga que é humana; não escreva nenhum link.
 Responda SOMENTE com um array JSON de strings, um item por balão. Mensagens-base:
 ${JSON.stringify(base)}`;
     const corrida = lovableAiChat([{ role: "system", content: sistema }, { role: "user", content: recebido.slice(0, 500) }], {
@@ -426,7 +481,7 @@ ${JSON.stringify(base)}`;
     const novos = JSON.parse(json);
     const ok = Array.isArray(novos) && novos.length === base.length && novos.every((t) => typeof t === "string" && t.trim().length > 3 && t.length < 600)
       && /\?\s*\S{0,3}\s*$/.test(novos[novos.length - 1]) && !/R\$|gr[aá]tis|garant/i.test(novos.join(" "))
-      && (!base.join(" ").includes("Meu nome é Katia") || novos.join(" ").includes("Katia"));
+      && (!base.join(" ").includes("Meu nome é Katia") || novos.join(" ").includes("Katia")) && !/https?:|www\./i.test(novos.join(" "));
     if (!ok) { console.warn("[venda] balões personalizados fora do formato; usei os fixos"); return base; }
     return novos.map((t: string) => t.trim());
   } catch (e: any) {
@@ -443,6 +498,8 @@ async function abrirVenda(companyId: string, userId: string, instanceName: strin
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const admin = supabaseAdmin as any;
   let textos: string[], proxima = "convidou";
+  const comPrevia = !!previaDoMaterial(pend.textos);
+  if (comPrevia) proxima = "ofereceu";
   if (etapa === "pediu_pessoa") {
     const [{ data: pedido }, { data: robo }] = await Promise.all([
       admin.from("mensagens").select("created_at").eq("company_id", companyId).eq("numero", numero).eq("direcao", "saida")
@@ -451,7 +508,9 @@ async function abrirVenda(companyId: string, userId: string, instanceName: strin
         .order("created_at", { ascending: true }).limit(3),
     ]);
     const min = pedido?.created_at ? (Date.now() - new Date(pedido.created_at).getTime()) / 60_000 : 999;
-    textos = textoRoboVenda(min, (robo || []).some((m: any) => MENU_ROBO.test(m.texto || "")));
+    textos = comPrevia ? textoAberturaPrevia(pend.textos, "robo", min) : textoRoboVenda(min, (robo || []).some((m: any) => MENU_ROBO.test(m.texto || "")));
+  } else if (comPrevia) {
+    textos = textoAberturaPrevia(pend.textos, etapa === null && LOTADA.test(recebido || "") ? "lotada" : "pessoa");
   } else if (etapa === null && LOTADA.test(recebido || "")) {
     textos = [TEXTO_PONTE_LOTADA]; proxima = "ponte";
   } else {
@@ -473,6 +532,7 @@ async function abrirVenda(companyId: string, userId: string, instanceName: strin
 
 function instrucaoVenda(p: { textos: string[]; erro?: string | null; status?: string }) {
   const empresa = empresaDoMaterial(p.textos);
+  if (previaDoMaterial(p.textos) && p.status !== "entregue") return instrucaoVendaPrevia(p, empresa);
   const base = `
 
 ## Prospecção: venda do Atende+ (NÃO é sobre site)
@@ -515,6 +575,48 @@ ${comoMarcar("Reunião AW3S: Atende+")}`;
 - Se ela disser que já tem atendimento ou robô, acolha em uma frase e ofereça mostrar a diferença no vídeo.
 
 ${comoMarcar("Reunião AW3S: Atende+")}`;
+}
+
+// Roteiro direto com a prévia do painel (08/12/2026): uma decisão por mensagem, sempre com a iniciativa da Katia.
+function instrucaoVendaPrevia(p: { textos: string[]; erro?: string | null }, empresa: string) {
+  const base = `
+
+## Prospecção: venda do Atende+ (NÃO é sobre site)
+Você (Katia, consultora de novos negócios da AW3S) abriu esta conversa${empresa ? ` com a ${empresa}` : ""} perguntando como estava a agenda da semana. As suas mensagens anteriores estão no histórico: não repita nenhuma delas.
+O produto é o Atende+: um painel de agenda e atendimento com a Sofia, uma IA que responde o WhatsApp da empresa na hora, 24 horas, tira dúvidas e já deixa o horário encaminhado na agenda. A equipe da AW3S configura tudo. Você montou uma prévia desse painel com o nome e o logo da empresa da pessoa.
+COMO VOCÊ CONDUZ (regra que mais pesa):
+- A iniciativa é SEMPRE sua: toda resposta termina com UMA pergunta que pede uma decisão (sim ou não), menos a de encerramento.
+- Uma etapa por vez, na ordem abaixo. Só avance quando a pessoa disser sim. Mensagens curtas, de 1 a 2 balões, como uma pessoa.
+- Dúvida ou pergunta no lugar de sim/não: responda em UMA frase e repita a pergunta da etapa em que vocês estão.
+- Sem interesse ("não tenho interesse", "não quero", "agora não", "não precisamos", "já temos e estamos satisfeitos"): responda exatamente "${TEXTO_ENCERRAR}" e, no fim, escreva [ENCERRAR]. Não insista, não ofereça outra coisa.
+- NUNCA escreva um link ou endereço de site: para mandar a prévia, use o marcador [LINK_PREVIA] (o sistema troca pelo link).
+- NUNCA informe preço, valor ou forma de pagamento: diga com leveza que depende do volume de atendimentos e que o Sérgio, nosso gerente de projetos, mostra isso na conversa de 20 minutos. Nada de teste grátis nem resultado garantido.
+- Se perguntarem se você é robô, não negue: você é a assistente de novos negócios da AW3S.
+- Não use [MOSTRAR_VIDEO], [LINK_SOFIA] nem [MOSTRAR_PREVIA]: aqui a demonstração é o painel.
+- Mensagens entre colchetes, como [figurinha] ou [reagiu com 👍], são o que a pessoa mandou sem escrever. Figurinha e reação positiva contam como "sim".${blocoAngulo(p.textos)}`;
+  if (p.erro === "ofereceu") return base + `
+
+## ONDE VOCÊ ESTÁ: você perguntou "Posso te mandar o link?" (do painel com a marca da empresa)
+- Se a pessoa topar (sim, pode, manda, quero ver, ok, [figurinha]…): escreva só "Aqui está:" (ou uma reação curta ao que ela disse + "Aqui está:") e o marcador [LINK_PREVIA] no fim. O sistema manda o link e, logo depois, "${TEXTO_DEPOIS_PREVIA}". Não escreva mais nada.
+- Se perguntar o que é, quanto custa, se é robô etc.: responda em uma frase e repita "Posso te mandar o link?".
+- Sem interesse: encerramento acima, com [ENCERRAR].`;
+  if (p.erro === "previa") return base + `
+
+## ONDE VOCÊ ESTÁ: o link da prévia JÁ foi enviado e você pediu para ela dizer o que achou
+- Se ela gostou ou reagiu bem (gostei, legal, top, interessante, bonito, [figurinha]…): faça UM comentário curto e sincero sobre o que ela destacou (se ela não destacou nada, comente algo do painel: a agenda com os profissionais, as conversas respondidas na hora) e pergunte "${TEXTO_CONFIGURAR}". Escreva [CONFIGURAR] no fim.
+- Se ainda não abriu ou não conseguiu abrir: diga que é rapidinho e pergunte se conseguiu abrir agora. Se o link sumiu, mande de novo com [LINK_PREVIA].
+- Se fez uma pergunta sobre o painel: responda em uma frase e pergunte o que achou.
+- Sem interesse: encerramento acima, com [ENCERRAR].`;
+  if (p.erro === "configurar") return base + `
+
+## ONDE VOCÊ ESTÁ: você perguntou "${TEXTO_CONFIGURAR}"
+- Se ela disser sim: mande exatamente "${TEXTO_REUNIAO}" (só troque "amanhã" pelo próximo dia útil que tem horário livre, se amanhã não tiver). Depois siga o "COMO MARCAR A REUNIÃO" a partir do passo 2, sugerindo um horário do período que ela escolher.
+- Se perguntar como funciona a configuração, prazo ou preço: responda em uma frase que o Sérgio mostra tudo na conversa de 20 minutos e faça o convite acima.
+- Se a reunião já foi marcada, agradeça e responda ao que ela trouxer, sem refazer o convite.
+- Sem interesse: encerramento acima, com [ENCERRAR].
+
+${comoMarcar("Reunião AW3S: Atende+")}`;
+  return base;
 }
 
 // [MOSTRAR_VIDEO]: envia o vídeo de apresentação uma única vez. true = enviou.
