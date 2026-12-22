@@ -694,7 +694,13 @@ Para marcar, use o horário de início exato entre parênteses e termine 30 min 
             const temConfig = new RegExp(P.MARCADOR_CONFIGURAR.source, "i").test(rawReply);
             const temFim = new RegExp(P.MARCADOR_ENCERRAR.source, "i").test(rawReply);
             rawReply = rawReply.replace(P.MARCADOR_LINK_PREVIA, "").replace(P.MARCADOR_CONFIGURAR, "").replace(P.MARCADOR_ENCERRAR, "").trim();
-            if (urlPrevia) {
+            // Projeto IA 2027 (22/12/2026): [ENCERRAR] também fecha a prospecção, sem insistir
+            const naProjeto = !!iscaPendente && (iscaPendente.textos || [])[0] === P.MARCADOR_PROJETO;
+            if (naProjeto && temFim) {
+              await P.encerrarVenda(companyId, number);
+              if (!rawReply) rawReply = P.TEXTO_ENCERRAR;
+              console.log(`[projeto ia] sem interesse → encerrada ${number.slice(-4)}`);
+            } else if (urlPrevia) {
               if (temFim) {
                 await P.encerrarVenda(companyId, number);
                 if (!rawReply) rawReply = P.TEXTO_ENCERRAR;
